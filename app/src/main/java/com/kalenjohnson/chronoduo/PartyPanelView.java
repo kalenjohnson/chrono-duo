@@ -231,6 +231,28 @@ public final class PartyPanelView extends View implements ChronoAssets.Listener 
     // always rebuilds regardless of r.
     private float tornRectL = Float.NaN, tornRectT = Float.NaN, tornRectR = Float.NaN, tornRectB = Float.NaN;
 
+    // Single-display "overlay mode" (see setOverlayMode): this view sits
+    // transparently on top of the game's own GL view and draws only the gear
+    // chip (or the settings sheet once opened).
+    private boolean overlayMode;
+    // Gear chip opacity over live gameplay (0..255): visible but unobtrusive.
+    private static final int OVERLAY_CHIP_ALPHA = 140;
+
+    /**
+     * Turns the view into the single-display settings overlay: fully
+     * transparent (the game shows through), drawing only a faint gear chip in
+     * the top-left corner until settings is open, and letting every touch
+     * that is not on the chip fall through to the view beneath. Must be set
+     * before the view is attached. The party snapshot is never pushed in this
+     * mode (nothing polls), so none of the DS-panel drawing runs.
+     */
+    public void setOverlayMode(boolean on) {
+        overlayMode = on;
+        settings.setCompanionOnlyHidden(on);
+        setBackgroundColor(on ? Color.TRANSPARENT : Color.BLACK);
+        invalidate();
+    }
+
     public PartyPanelView(Context context) {
         super(context);
         setBackgroundColor(Color.BLACK);
@@ -263,7 +285,23 @@ public final class PartyPanelView extends View implements ChronoAssets.Listener 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
-        if (settings.isOpen()) return settings.onTouchEvent(event);
+        if (settings.isOpen()) {
+            boolean handled = settings.onTouchEvent(event);
+            // Over the game, a tap on a blank part of the sheet must not
+            // fall through to the GL view underneath.
+            return handled || overlayMode;
+        }
+        if (overlayMode) {
+            // Gear chip only; anything else falls through to the game's GL
+            // view (returning false on DOWN means we never see the rest of
+            // that gesture).
+            if (action != MotionEvent.ACTION_DOWN) return false;
+            if (settings.gearHit(event.getX(), event.getY())) {
+                settings.open();
+                return true;
+            }
+            return false;
+        }
         if (action != MotionEvent.ACTION_DOWN) return false;
         // The gear is also drawn on the pre-load wordmark screen (no party
         // yet, so inBattle is necessarily false there) -- imports and art
@@ -843,7 +881,16 @@ public final class PartyPanelView extends View implements ChronoAssets.Listener 
         // Settings first: it draws its own parchment and needs no party, so
         // it works from the pre-load wordmark screen as well.
         if (settings.isOpen()) {
+            // Overlay mode has a transparent background: black out the game
+            // behind the sheet's torn-paper border.
+            if (overlayMode) c.drawColor(Color.BLACK);
             settings.drawSettingsScreen(c);
+            return;
+        }
+        if (overlayMode) {
+            int layer = c.saveLayerAlpha(0, 0, getWidth(), getHeight(), OVERLAY_CHIP_ALPHA);
+            settings.drawGearChip(c, getWidth() * 0.02f, getHeight() * 0.03f);
+            c.restoreToCount(layer);
             return;
         }
         if (snap.members.isEmpty()) {

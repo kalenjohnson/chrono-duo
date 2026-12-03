@@ -103,6 +103,31 @@ final class SettingsScreen {
     private static final int SAVES_PAGE = MODS_PAGE - 1;
     private static final int SPEED_PAGE = 3;
     private int settingsPage;
+    private static final int IMPORTS_PAGE = 0; // holds only the DS ROM import
+    private static final int MAPS_PAGE = 2;    // fog of war
+    // Single-display overlay: no companion panel, so the DS-ROM Imports page
+    // and the Maps page are hidden (see isPageVisible).
+    private boolean companionOnlyHidden;
+
+    /** Hides/shows the companion-panel-only pages and moves page/rail focus off a hidden one. */
+    void setCompanionOnlyHidden(boolean hidden) {
+        companionOnlyHidden = hidden;
+        if (!isPageVisible(Math.floorMod(settingsPage, SETTINGS_PAGES.length))) {
+            settingsPage = firstVisiblePage();
+        }
+        if (settingsRailFocus < SETTINGS_PAGES.length && !isPageVisible(settingsRailFocus)) {
+            settingsRailFocus = firstVisiblePage();
+        }
+    }
+
+    private boolean isPageVisible(int i) {
+        return !companionOnlyHidden || (i != IMPORTS_PAGE && i != MAPS_PAGE);
+    }
+
+    private int firstVisiblePage() {
+        for (int i = 0; i < SETTINGS_PAGES.length; i++) if (isPageVisible(i)) return i;
+        return 0;
+    }
     // Left tab rail hit boxes, one per SETTINGS_PAGES entry -- replaces the
     // old prev/next arrow buttons; tapping a tab jumps settingsPage directly
     // (see drawSettingsScreen). settingsBackHitBox (declared with the other
@@ -731,6 +756,9 @@ final class SettingsScreen {
     void open() {
         settingsMode = true;
         settingsFocusArea = SETTINGS_FOCUS_RAIL;
+        if (!isPageVisible(Math.floorMod(settingsPage, SETTINGS_PAGES.length))) {
+            settingsPage = firstVisiblePage();
+        }
         settingsRailFocus = Math.floorMod(settingsPage, SETTINGS_PAGES.length);
         settingsContentFocus = 0;
         invalidate();
@@ -1045,8 +1073,10 @@ final class SettingsScreen {
     /** Moves the rail cursor (tabs + trailing Back slot) or the content cursor up one, clamped at 0 -- no wrap either way. */
     boolean settingsNavUpInternal() {
         if (settingsFocusArea == SETTINGS_FOCUS_RAIL) {
-            if (settingsRailFocus > 0) {
-                settingsRailFocus--;
+            int n = settingsRailFocus - 1;
+            while (n >= 0 && n < SETTINGS_PAGES.length && !isPageVisible(n)) n--; // skip hidden tabs
+            if (n >= 0) {
+                settingsRailFocus = n;
                 invalidate();
             }
         } else if (settingsContentFocus > 0) {
@@ -1060,7 +1090,9 @@ final class SettingsScreen {
     boolean settingsNavDownInternal() {
         if (settingsFocusArea == SETTINGS_FOCUS_RAIL) {
             if (settingsRailFocus < SETTINGS_PAGES.length) { // SETTINGS_PAGES.length itself == Back
-                settingsRailFocus++;
+                int n = settingsRailFocus + 1;
+                while (n < SETTINGS_PAGES.length && !isPageVisible(n)) n++; // skip hidden tabs; lands on Back at length
+                settingsRailFocus = n;
                 invalidate();
             }
         } else if (settingsContentFocus < settingsFocusRects.size() - 1) {
@@ -1392,6 +1424,7 @@ final class SettingsScreen {
         float tabTop = rail.top + h * 0.15f;
         float tabH = h * 0.075f;
         for (int i = 0; i < SETTINGS_PAGES.length; i++) {
+            if (!isPageVisible(i)) continue; // hidden: no tab, no gap, hit box stays empty
             RectF tabBox = new RectF(rail.left, tabTop, rail.right, tabTop + tabH);
             boolean selected = i == page;
             if (selected) {

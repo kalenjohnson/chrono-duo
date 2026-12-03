@@ -4263,10 +4263,24 @@ static int designzoom_screen_px(void *node, float *px, float *py) {
     *py = 1080.0f - (pt[1] * s - offy);
     return 1;
 }
+// Gate for the FieldMenu/WorldMenu park sweep. On (default) whenever the
+// companion second screen replaces the game's own touch buttons; Java turns
+// it off in single-display mode (GameState.setCompanionUi) so the stock
+// menu buttons stay usable. Plain flag write, any thread.
+static int g_park_menus = 1;
+
+JNIEXPORT void JNICALL
+Java_com_kalenjohnson_chronoduo_GameState_nativeSetParkMenus(JNIEnv *env, jclass cls,
+                                                              jboolean park) {
+    int p = park ? 1 : 0;
+    if (p != g_park_menus) LOGI("park menus -> %d", p);
+    g_park_menus = p;
+}
+
 JNIEXPORT void JNICALL
 Java_com_kalenjohnson_chronoduo_GameState_nativeEnforceUiTick(JNIEnv *env, jclass cls) {
     void *scene = find_running_scene();
-    if (scene) enforce_park_walk(scene, 0, 2);
+    if (scene && g_park_menus) enforce_park_walk(scene, 0, 2);
     enforce_battle_ui_hide();
     // Live overworld map: arms/performs the RenderTexture readback. Cheap on
     // every non-overworld frame (one shallow depth-2 type search that misses).

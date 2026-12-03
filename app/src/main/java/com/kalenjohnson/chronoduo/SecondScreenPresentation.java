@@ -2,23 +2,13 @@ package com.kalenjohnson.chronoduo;
 
 import android.app.Presentation;
 import android.content.Context;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Display;
-import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
-import android.webkit.CookieManager;
-import android.webkit.WebChromeClient;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 /** Companion screen: live party status panel polled from game memory. */
 public final class SecondScreenPresentation extends Presentation {
@@ -63,24 +53,19 @@ public final class SecondScreenPresentation extends Presentation {
 
     // --- mod-page in-app WebView overlay (see PartyPanelView.SettingsHost#requestModGet /
     // AppActivity#openModWebView) ------------------------------------------------------
-    // Lazily created on first use, torn down (destroy()'d) in onStop so a
-    // system-initiated Presentation recreate (screen churn, sleep/wake --
-    // see SecondScreenManager's class doc) never leaves a stale WebView
-    // holding a Surface. Lives in `root`, a FrameLayout wrapping `panel` --
-    // getPanel() still returns the bare PartyPanelView (physical-controller
-    // routing in AppActivity expects that), the overlay just sits on top.
+    // The overlay itself lives in ModWebOverlay (shared with single-display
+    // mode); this class only supplies its host frame and the window-focus
+    // hook. Created in onCreate (needs `root`), torn down (destroy()'d) in
+    // onStop so a system-initiated Presentation recreate (screen churn,
+    // sleep/wake -- see SecondScreenManager's class doc) never leaves a stale
+    // WebView holding a Surface. `root` wraps `panel` -- getPanel() still
+    // returns the bare PartyPanelView (physical-controller routing in
+    // AppActivity expects that), the overlay just sits on top.
     private FrameLayout root;
-    private LinearLayout webOverlay;
-    private WebView webView;
-    private TextView webTitle;
-    private ModWebViewHost webHost;
+    private ModWebOverlay webOverlay;
 
-    /** Callback for {@link #openModWebView}: {@code onDownloadStart} fires once per WebView-initiated download (see {@link android.webkit.DownloadListener}); {@code onClosed} fires when the overlay is dismissed (Close button or {@link #closeModWebView}), whichever comes first. */
-    public interface ModWebViewHost {
-        void onDownloadStart(String url, String userAgent, String contentDisposition,
-                              String mimeType, long contentLength, String cookie);
-        void onClosed();
-    }
+    /** Callback for {@link #openModWebView}; see {@link ModWebOverlay.Host}. Kept as a named subtype so existing callers keep compiling. */
+    public interface ModWebViewHost extends ModWebOverlay.Host {}
 
     public SecondScreenPresentation(Context outerContext, Display display) {
         super(outerContext, display);
@@ -100,6 +85,10 @@ public final class SecondScreenPresentation extends Presentation {
         root.addView(panel, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        webOverlay = new ModWebOverlay(getContext(), root, focusable -> {
+            if (focusable) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            else getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        });
         hideSystemUi();
     }
 
@@ -123,84 +112,20 @@ public final class SecondScreenPresentation extends Presentation {
      * download the page starts (see {@link ModWebViewHost}) and about the
      * close. No-op if {@code root} isn't ready yet (before {@link #onCreate}).
      */
-    public void openModWebView(String url, ModWebViewHost host) {
-        if (root == null) return;
-        webHost = host;
-        if (webOverlay == null) buildWebOverlay();
-        webOverlay.setVisibility(View.VISIBLE);
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-        webView.requestFocus();
-        webView.loadUrl(url);
+    public void openModWebView(String url, ModWebOverlay.Host host) {
+        if (webOverlay == null) return;
+        webOverlay.open(url, host);
     }
 
     /** Updates the overlay's top-bar title/status text (e.g. "Downloading…") without navigating the page -- see {@code AppActivity#downloadAndImportMod}. No-op if the overlay isn't open. */
     public void setWebViewStatus(String text) {
-        if (webTitle != null) webTitle.setText(text);
+        if (webOverlay != null) webOverlay.setStatus(text);
     }
 
     /** Closes the mod WebView overlay (if open), restores the non-focusable flag, and fires {@link ModWebViewHost#onClosed} exactly once. Safe to call when already closed. */
     public void closeModWebView() {
-        boolean wasOpen = webOverlay != null && webOverlay.getVisibility() == View.VISIBLE;
-        if (webOverlay != null) webOverlay.setVisibility(View.GONE);
-        if (webView != null) webView.loadUrl("about:blank");
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-        ModWebViewHost h = webHost;
-        webHost = null;
-        if (wasOpen && h != null) h.onClosed();
-    }
-
-    private void buildWebOverlay() {
-        Context ctx = getContext();
-        webView = new WebView(ctx);
-        WebSettings s = webView.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
-        webView.setWebViewClient(new WebViewClient()); // keep navigation inside this WebView, not a system browser
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override public void onReceivedTitle(WebView view, String title) {
-                if (webTitle != null && title != null) webTitle.setText(title);
-            }
-        });
-        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
-            String cookie = CookieManager.getInstance().getCookie(url);
-            if (webHost != null) {
-                webHost.onDownloadStart(url, userAgent, contentDisposition, mimeType, contentLength, cookie);
-            }
-        });
-
-        Button close = new Button(ctx);
-        close.setText("Close");
-        close.setOnClickListener(v -> closeModWebView());
-
-        webTitle = new TextView(ctx);
-        webTitle.setTextColor(Color.WHITE);
-        webTitle.setGravity(Gravity.CENTER_VERTICAL);
-        webTitle.setSingleLine(true);
-        int pad = (int) (8 * ctx.getResources().getDisplayMetrics().density);
-        webTitle.setPadding(pad, 0, pad, 0);
-
-        LinearLayout bar = new LinearLayout(ctx);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(Color.BLACK);
-        bar.setPadding(pad, pad, pad, pad);
-        bar.addView(close, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        bar.addView(webTitle, titleLp);
-
-        webOverlay = new LinearLayout(ctx);
-        webOverlay.setOrientation(LinearLayout.VERTICAL);
-        webOverlay.setBackgroundColor(Color.BLACK);
-        webOverlay.addView(bar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        webOverlay.addView(webView, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        webOverlay.setVisibility(View.GONE);
-        root.addView(webOverlay, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        if (webOverlay != null) webOverlay.close();
+        else getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
     }
 
     @Override
@@ -216,16 +141,7 @@ public final class SecondScreenPresentation extends Presentation {
         // controller/touch focus from the game) once this Presentation stops,
         // regardless of whether the WebView overlay was cleanly closed first.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-        if (webView != null) {
-            webView.destroy();
-            webView = null;
-        }
-        if (webOverlay != null && root != null) {
-            root.removeView(webOverlay);
-        }
-        webOverlay = null;
-        webTitle = null;
-        webHost = null;
+        if (webOverlay != null) webOverlay.destroy();
         super.onStop();
     }
 

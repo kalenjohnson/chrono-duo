@@ -6,7 +6,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.Display;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 
 /**
  * Finds a secondary presentation display (e.g. the Ayn Thor's bottom panel)
@@ -36,6 +38,16 @@ import android.view.WindowManager;
  * down and recreating the Presentation (a fresh Surface) does. So update()'s
  * post-resume retries must force a real recreate, not just skip out because
  * isShowing() already (falsely) reports true.
+ *
+ * <p>Dual vs single display: the mode is "does a secondary display exist"
+ * ({@link #hasSecondaryDisplay}), NOT "is the Presentation showing" -- the
+ * Presentation is dismissed on every onPause and rebuilt after sleep/wake, and
+ * the mode must not flap with that. In single mode (or with the {@code
+ * single_display} dev override) no Presentation is ever created; instead one
+ * overlay-mode {@link PartyPanelView} (gear chip + settings sheet, see {@link
+ * PartyPanelView#setOverlayMode}) is added on top of the game's GL view in the
+ * activity's content frame, and the mod WebView overlay is hosted there too.
+ * Mode changes are reported through {@link ModeListener}.
  */
 public final class SecondScreenManager {
     private static final String TAG = "ChronoDuoSS";
@@ -72,6 +84,25 @@ public final class SecondScreenManager {
     // every panel this manager creates (not just the first).
     private PanelListener panelListener;
 
+    /** Notified whenever the computed mode (see {@link #hasSecondaryDisplay}) differs from the last one reported. Runs on the main thread. */
+    public interface ModeListener {
+        void onModeChanged(boolean dualDisplay);
+    }
+
+    private ModeListener modeListener;
+    // Last mode computed (set at construction, updated in update()).
+    private boolean dualDisplay;
+    // Dev/test override: pretend no secondary display exists, so single mode
+    // can be exercised on a dual-screen device.
+    private final boolean forceSingle;
+
+    // Single-display state: the activity's content frame (set by AppActivity),
+    // the settings-overlay panel in it, and the mod WebView overlay hosted
+    // there. Presentation-hosted equivalents live in SecondScreenPresentation.
+    private ViewGroup contentHost;
+    private PartyPanelView overlayPanel;
+    private ModWebOverlay singleWebOverlay;
+
     private final DisplayManager.DisplayListener listener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int displayId) { update(); }
         @Override public void onDisplayRemoved(int displayId) { update(); }
@@ -88,9 +119,13 @@ public final class SecondScreenManager {
                 }
             };
 
-    public SecondScreenManager(Activity activity) {
+    public SecondScreenManager(Activity activity, boolean forceSingle) {
         this.activity = activity;
+        this.forceSingle = forceSingle;
         this.displayManager = (DisplayManager) activity.getSystemService(Activity.DISPLAY_SERVICE);
+        // First evaluation, synchronous, so the caller can apply the mode
+        // before the first frame (no listener is registered yet to fire).
+        this.dualDisplay = hasSecondaryDisplay();
         // Registered for the manager's whole life (not resume/pause) so it
         // can't miss the broadcast — SCREEN_ON/OFF fire before onResume runs.
         activity.registerReceiver(screenOffReceiver,
@@ -104,7 +139,59 @@ public final class SecondScreenManager {
      * callers never need to check {@code isShowing()} themselves.
      */
     public PartyPanelView getPanel() {
+        if (overlayPanel != null) return overlayPanel;
         return presentation != null ? presentation.getPanel() : null;
+    }
+
+    /** True when a secondary presentation display exists (and the single-display override is off). Evaluated live, independent of whether the Presentation is currently showing. */
+    public boolean hasSecondaryDisplay() {
+        return !forceSingle && findSecondaryDisplay() != null;
+    }
+
+    /** Sets (or clears) the listener for dual/single mode changes -- see {@link ModeListener}. Does not fire immediately; read {@link #hasSecondaryDisplay} for the initial mode. */
+    public void setModeListener(ModeListener l) {
+        modeListener = l;
+    }
+
+    /** The activity content frame the single-display overlays are added to (AppActivity passes Cocos2dxActivity's frame layout). Must be set before {@link #onResume}. */
+    public void setContentHost(ViewGroup host) {
+        contentHost = host;
+    }
+
+    /**
+     * Opens the mod WebView overlay on whichever host is active: the
+     * Presentation (dual) or the activity content frame (single).
+     * @return false when neither is available (e.g. Presentation not up yet).
+     */
+    public boolean openModWebView(String url, ModWebOverlay.Host host) {
+        if (presentation != null) {
+            presentation.openModWebView(url, host);
+            return true;
+        }
+        if (!dualDisplay && contentHost instanceof FrameLayout) {
+            if (singleWebOverlay == null) {
+                // The activity window is focusable already: no focus hook.
+                singleWebOverlay = new ModWebOverlay(activity, (FrameLayout) contentHost, null);
+            }
+            singleWebOverlay.open(url, host);
+            // Built lazily above the panel, but a panel re-added later would
+            // be on top of it -- keep the web page above the settings sheet.
+            singleWebOverlay.bringToFront();
+            return true;
+        }
+        return false;
+    }
+
+    /** Updates the mod WebView overlay's status text on whichever host(s) have one. */
+    public void setWebViewStatus(String text) {
+        if (presentation != null) presentation.setWebViewStatus(text);
+        if (singleWebOverlay != null) singleWebOverlay.setStatus(text);
+    }
+
+    /** Closes the mod WebView overlay on whichever host(s) have one. */
+    public void closeModWebView() {
+        if (presentation != null) presentation.closeModWebView();
+        if (singleWebOverlay != null) singleWebOverlay.close();
     }
 
     /**
@@ -144,6 +231,11 @@ public final class SecondScreenManager {
     }
 
     public void onDestroy() {
+        removeOverlayPanel();
+        if (singleWebOverlay != null) {
+            singleWebOverlay.destroy();
+            singleWebOverlay = null;
+        }
         try {
             activity.unregisterReceiver(screenOffReceiver);
         } catch (IllegalArgumentException ignored) {
@@ -171,8 +263,15 @@ public final class SecondScreenManager {
 
     private void update() {
         if (!resumed) return;
-        Display target = findSecondaryDisplay();
-        if (target == null) {
+        Display target = forceSingle ? null : findSecondaryDisplay();
+        boolean dual = target != null;
+        if (dual) removeOverlayPanel(); else addOverlayPanel();
+        if (dual != dualDisplay) {
+            dualDisplay = dual;
+            Log.i(TAG, "display mode -> " + (dual ? "dual" : "single"));
+            if (modeListener != null) modeListener.onModeChanged(dual);
+        }
+        if (!dual) {
             dismiss();
             return;
         }
@@ -194,6 +293,32 @@ public final class SecondScreenManager {
         if (!resumed) return;
         dismiss();
         update();
+    }
+
+    /** Single mode: puts one overlay-mode panel on top of the game's GL view. Idempotent. */
+    private void addOverlayPanel() {
+        if (overlayPanel != null || contentHost == null) return;
+        PartyPanelView panel = new PartyPanelView(activity);
+        panel.setOverlayMode(true);
+        contentHost.addView(panel, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        overlayPanel = panel;
+        if (singleWebOverlay != null) singleWebOverlay.bringToFront();
+        if (settingsHost != null) panel.setSettingsHost(settingsHost);
+        if (panelListener != null) panelListener.onPanelAttached(panel);
+        Log.i(TAG, "single-display settings overlay attached");
+    }
+
+    /** Dual mode / teardown: removes the overlay panel (and the single-mode web overlay with it). Idempotent. */
+    private void removeOverlayPanel() {
+        if (overlayPanel != null) {
+            if (contentHost != null) contentHost.removeView(overlayPanel);
+            overlayPanel = null;
+        }
+        if (singleWebOverlay != null) {
+            singleWebOverlay.destroy();
+            singleWebOverlay = null;
+        }
     }
 
     private Display findSecondaryDisplay() {

@@ -174,7 +174,19 @@ public class AppActivity extends Cocos2dxActivity {
         }
         com.kalenjohnson.chronoduo.AreaMapCalib.load(calibFile);
 
-        secondScreen = new SecondScreenManager(this);
+        // Dev/test override: `am start --ez single_display true` forces
+        // single-display mode for this process even on a dual-screen device
+        // (SecondScreenManager then behaves as if no secondary display
+        // exists, so no Presentation is shown either).
+        boolean forceSingle = getIntent() != null
+                && getIntent().getBooleanExtra("single_display", false);
+        secondScreen = new SecondScreenManager(this, forceSingle);
+        // Single-display overlays (settings gear/sheet, mod WebView) are
+        // added on top of the game's GL view in the engine's content frame.
+        secondScreen.setContentHost(mFrameLayout);
+        final boolean dualDisplay = secondScreen.hasSecondaryDisplay();
+        Log.i(TAG, "display mode at startup: " + (dualDisplay ? "dual" : "single")
+                + (forceSingle ? " (forced by single_display extra)" : ""));
         secondScreen.setSettingsHost(new PartyPanelView.SettingsHost() {
             @Override public void onPixelGraphicsChanged(boolean enabled) {
                 if (enabled) scanOrigArtReplacements();
@@ -225,7 +237,11 @@ public class AppActivity extends Cocos2dxActivity {
         // already on disk; #setSaveImportStatus's idle is just "no message
         // yet", which is already true of a fresh panel).
         secondScreen.setPanelListener(this::onSecondScreenPanelAttached);
-        controllerInput.ensureConnected();
+        // Single-display: skip the eager fake-controller registration so a
+        // touch-only device presents to the game as having no controller
+        // (touch UI stays active). GameControllerInput still connects lazily
+        // on the first real key/motion event it handles.
+        if (dualDisplay) controllerInput.ensureConnected();
         // Physical hat-axis d-pad left/right (see GameControllerInput.
         // handleMotionEvent) offers to the panel's command-row navigation
         // through this sink, same target as dispatchKeyEvent's key-event
@@ -293,11 +309,19 @@ public class AppActivity extends Cocos2dxActivity {
         // screen panel mirrors them instead -- see PartyPanelView's
         // submenu-list band). Gated behind PartyPanelView.HIDE_SUBMENUS so
         // this can be flipped off in one place if it ever misbehaves; must
-        // run on the GL thread, like the rest of the native UI-hiding calls.
-        if (PartyPanelView.HIDE_SUBMENUS) {
-            Cocos2dxHelper.runOnGLThread(
-                    () -> com.kalenjohnson.chronoduo.GameState.nativeSetHideBattleSubmenus(true));
-        }
+        // run on the GL thread, like the rest of the native UI-hiding calls
+        // (setCompanionUi does that hop itself).
+        // setCompanionUi(true) (dual) also applies the battle-submenu hide
+        // when HIDE_SUBMENUS; in single mode every game-UI hiding is off.
+        com.kalenjohnson.chronoduo.GameState.setCompanionUi(dualDisplay);
+        // Hot-plug / sleep-wake display changes. Known limitation: a runtime
+        // dual -> single flip does not un-park field/world menu nodes already
+        // parked (no stored original position); they return on the next
+        // scene rebuild. The ensureConnected() choice above is startup-only.
+        secondScreen.setModeListener(dual -> {
+            Log.i(TAG, "display mode changed: " + (dual ? "dual" : "single"));
+            com.kalenjohnson.chronoduo.GameState.setCompanionUi(dual);
+        });
         // periodic full-memory dumps for offline layout analysis (dev only)
         File dumpDir = getExternalFilesDir(null);
         if (dumpDir != null) {
@@ -380,6 +404,8 @@ public class AppActivity extends Cocos2dxActivity {
                     return;
                 }
                 if ("com.kalenjohnson.chronoduo.BATTLE_UI_SHOW".equals(action)) {
+                    // Dev-only override of the companion-UI hiding; the next
+                    // display-mode change re-applies setCompanionUi.
                     boolean show = i.getBooleanExtra("show", true);
                     Cocos2dxHelper.runOnGLThread(() -> {
                         com.kalenjohnson.chronoduo.GameState.nativeSetHideBattleUi(!show);
@@ -1090,25 +1116,16 @@ public class AppActivity extends Cocos2dxActivity {
         }
     }
 
-    /** Opens {@code entry.page} in the bottom screen's mod WebView overlay (see {@link com.kalenjohnson.chronoduo.SecondScreenPresentation#openModWebView}) and wires its download callback into {@link #downloadAndImportMod}. No-op (with a status message) if no second-screen Presentation is currently showing. */
+    /** Opens {@code entry.page} in the mod WebView overlay -- on the bottom screen's Presentation (dual-display) or over the game in the activity window (single-display); see {@link SecondScreenManager#openModWebView} -- and wires its download callback into {@link #downloadAndImportMod}. No-op (with a status message) if neither host is available. */
     private void openModWebView(com.kalenjohnson.chronoduo.mods.ModCatalog.Entry entry) {
-        com.kalenjohnson.chronoduo.SecondScreenPresentation presentation =
-                secondScreen != null ? secondScreen.getPresentation() : null;
-        if (presentation == null) {
-            updateModsStatus(false, "no second screen available to open " + entry.name);
-            return;
-        }
-        presentation.openModWebView(entry.page, new com.kalenjohnson.chronoduo.SecondScreenPresentation.ModWebViewHost() {
+        boolean opened = secondScreen != null && secondScreen.openModWebView(entry.page,
+                new com.kalenjohnson.chronoduo.ModWebOverlay.Host() {
             @Override public void onDownloadStart(String url, String userAgent, String contentDisposition,
                                                    String mimeType, long contentLength, String cookie) {
-                com.kalenjohnson.chronoduo.SecondScreenPresentation p =
-                        secondScreen != null ? secondScreen.getPresentation() : null;
-                if (p != null) p.setWebViewStatus("Downloading " + entry.name + "...");
+                if (secondScreen != null) secondScreen.setWebViewStatus("Downloading " + entry.name + "...");
                 String suggested = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType);
                 Runnable closeWebView = () -> {
-                    com.kalenjohnson.chronoduo.SecondScreenPresentation p2 =
-                            secondScreen != null ? secondScreen.getPresentation() : null;
-                    if (p2 != null) p2.closeModWebView();
+                    if (secondScreen != null) secondScreen.closeModWebView();
                 };
                 downloadAndImportMod(entry, url, cookie, userAgent, suggested, closeWebView);
             }
@@ -1118,6 +1135,9 @@ public class AppActivity extends Cocos2dxActivity {
                 // lifetime; its own status lands via updateModsStatus.
             }
         });
+        if (!opened) {
+            updateModsStatus(false, "no second screen available to open " + entry.name);
+        }
     }
 
     /**

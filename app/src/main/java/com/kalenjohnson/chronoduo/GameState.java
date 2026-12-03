@@ -502,6 +502,10 @@ public final class GameState {
     // Default true; expose an off switch in case it ever misbehaves. Any
     // thread (plain flag write).
     public static native void nativeSetHideBattleUi(boolean hide);
+    // Parks (true, default) or leaves alone (false) the field/world menu
+    // buttons in nativeEnforceUiTick's per-frame sweep. Any thread (plain
+    // flag write). Does not un-park nodes already parked.
+    public static native void nativeSetParkMenus(boolean park);
     // Dev experiment hook: bit i blanks direct child index i of the battle
     // node's children (any type), so which child draws what can be seen
     // live. One-way -- clearing a bit does not restore opacity. Any thread
@@ -547,6 +551,32 @@ public final class GameState {
         queueEnforcerTick();
     }
 
+    // True when a companion second screen replaces the game's own touch UI
+    // (menu buttons, battle HUD); false in single-display mode, where the
+    // stock UI must stay visible. Read by queueHiddenUiPatterns from the
+    // main thread, written from the main thread -- volatile for the GL hop.
+    private static volatile boolean companionUi = true;
+
+    /**
+     * Switches the game's own on-screen UI between "hidden, the second screen
+     * shows it" ({@code on} true -- the dual-display default) and "stock"
+     * (false, single-display mode). Applies the native flags on the GL
+     * thread, the same way every other native UI-hiding call is made.
+     *
+     * <p>Known limitation: flipping true -> false at runtime does not
+     * restore menu nodes already parked off-screen (there is no stored
+     * original position); they come back when the scene is rebuilt. The
+     * battle HUD does restore (nativeSetHideBattleUi has a restore pass).
+     */
+    public static void setCompanionUi(boolean on) {
+        companionUi = on;
+        org.cocos2dx.lib.Cocos2dxHelper.runOnGLThread(() -> {
+            nativeSetParkMenus(on);
+            nativeSetHideBattleUi(on);
+            nativeSetHideBattleSubmenus(on && PartyPanelView.HIDE_SUBMENUS);
+        });
+    }
+
     /** Scene-graph node type/name patterns hidden by the "clean UI" tick. */
     public static final String[] HIDDEN_UI_PATTERNS = {"FieldMenu", "WorldMenu"};
 
@@ -567,7 +597,7 @@ public final class GameState {
      * from any thread; no-op if the native hook isn't attached yet.
      */
     public static void queueHiddenUiPatterns() {
-        if (isAttached()) {
+        if (companionUi && isAttached()) {
             org.cocos2dx.lib.Cocos2dxHelper.runOnGLThread(GameState::applyHiddenUiPatterns);
         }
     }
