@@ -11,6 +11,12 @@ world map, party status, and the whole battle command menu. On top of that
 ChronoDuo adds the things the mobile port never had: a mod manager, SNES and
 DS save import, fast-forward, true widescreen, and original pixel art.
 
+> **Single-screen devices are supported too (v0.8+).** On a phone or handheld
+> with one display the game keeps its own touch controls and menus, and a gear
+> button over the game opens ChronoDuo's settings: mods, save import and
+> backup, fast-forward, true widescreen, and original pixel art. The companion
+> map, party and battle panels need a second screen.
+
 ChronoDuo ships **no game code or assets**. It loads the official Chrono
 Trigger Android app you already own, inside its own process, and drives the
 second screen through Android's standard `Presentation` API.
@@ -21,8 +27,10 @@ second screen through Android's standard `Presentation` API.
 
 ## Requirements
 
-- A dual-screen Android device (developed on the Ayn Thor Lite). Any device
-  that exposes a second display to `Presentation` should work.
+- An Android device. For the companion screen it needs two displays
+  (developed on the Ayn Thor Lite; any device that exposes a second display to
+  `Presentation` should work). Single-screen devices run the game with
+  ChronoDuo's other features.
 - Android 8.0+ with an arm64 CPU.
 - The official [CHRONO TRIGGER (Upgrade Ver.)](https://play.google.com/store/apps/details?id=com.square_enix.android_googleplay.chrono)
   from Google Play, version 2.1.5 or newer, installed on the same device.
