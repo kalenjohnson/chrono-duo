@@ -286,7 +286,7 @@ public final class SaveImporter {
         return templateName;
     }
 
-    private static void writeAtomic(File dir, String name, byte[] bytes) throws IOException {
+    public static void writeAtomic(File dir, String name, byte[] bytes) throws IOException {
         if (!dir.isDirectory() && !dir.mkdirs()) {
             throw new IOException("could not create save directory: " + dir);
         }

@@ -127,6 +127,10 @@ public final class PartyPanelView extends View implements ChronoAssets.Listener 
         void requestOrigArtBuild();
         /** "Import SNES/DS save..." tapped: launch the SAF picker for a save file. */
         void requestSaveImport();
+        /** "Back up saves..." tapped: launch the SAF "create document" picker for a backup .zip. */
+        void requestSaveBackup();
+        /** "Restore backup..." tapped: launch the SAF picker for a backup .zip. */
+        void requestSaveRestore();
         /** "Import mod..." tapped: launch the SAF picker for a mod archive (.ctp/.zip). */
         void requestModImport();
         /** A mod row's enable/disable button tapped: {@code name} is the mod's directory name. */
@@ -152,6 +156,11 @@ public final class PartyPanelView extends View implements ChronoAssets.Listener 
     /** Delegates to {@link SettingsScreen#setSaveImportStatus}. */
     public void setSaveImportStatus(boolean importing, String message, boolean error) {
         settings.setSaveImportStatus(importing, message, error);
+    }
+
+    /** Delegates to {@link SettingsScreen#setSaveBackupStatus}. */
+    public void setSaveBackupStatus(boolean busy, String message, boolean error) {
+        settings.setSaveBackupStatus(busy, message, error);
     }
 
     /** Delegates to {@link SettingsScreen#setModsStatus}. */

@@ -67,6 +67,10 @@ public class AppActivity extends Cocos2dxActivity {
     // pattern as REQUEST_ROM_IMPORT/REQUEST_SAVE_IMPORT above, distinct code
     // so onActivityResult can tell the three pickers apart.
     private static final int REQUEST_MOD_IMPORT = 4244;
+    // Save backup (SAF create-document) and restore (SAF open-document) pickers
+    // -- see launchSaveBackupPicker/launchSaveRestorePicker.
+    private static final int REQUEST_SAVE_BACKUP = 4245;
+    private static final int REQUEST_SAVE_RESTORE = 4246;
     // User mod loader (see com.kalenjohnson.chronoduo.mods.ModManager) --
     // instantiated once ext (the external files dir) is known, in onCreate.
     private com.kalenjohnson.chronoduo.mods.ModManager modManager;
@@ -184,6 +188,12 @@ public class AppActivity extends Cocos2dxActivity {
             }
             @Override public void requestSaveImport() {
                 launchSavePicker();
+            }
+            @Override public void requestSaveBackup() {
+                launchSaveBackupPicker();
+            }
+            @Override public void requestSaveRestore() {
+                launchSaveRestorePicker();
             }
             @Override public void requestModImport() {
                 launchModPicker();
@@ -1588,6 +1598,12 @@ public class AppActivity extends Cocos2dxActivity {
         } else if (requestCode == REQUEST_MOD_IMPORT) {
             if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
             importModFromUri(data.getData());
+        } else if (requestCode == REQUEST_SAVE_BACKUP) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            backupSavesToUri(data.getData());
+        } else if (requestCode == REQUEST_SAVE_RESTORE) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            restoreSavesFromUri(data.getData());
         }
     }
 
@@ -2127,6 +2143,198 @@ public class AppActivity extends Cocos2dxActivity {
         setContentView(tv);
     }
 
+    /** True for the file names that make up the game's saves (slot files, meta/common data, UserDefault). */
+    static boolean isSaveFile(String n) {
+        return n.startsWith("Chrono_sp_") || n.equals("meta.bin")
+                || n.equals("common.bin") || n.equals("UserDefault.xml");
+    }
+
+    /** The save files currently in the external files dir (never null). */
+    private List<File> listSaveFiles() {
+        List<File> out = new ArrayList<>();
+        File[] files = getExternalFilesDir(null).listFiles();
+        if (files == null) return out;
+        for (File f : files) {
+            if (f.isFile() && isSaveFile(f.getName())) out.add(f);
+        }
+        return out;
+    }
+
+    /** Zips every current save file into {@code out}; returns how many were written. */
+    private int zipSaves(java.io.OutputStream out) throws java.io.IOException {
+        int n = 0;
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(out)) {
+            for (File f : listSaveFiles()) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(f.getName()));
+                try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                    byte[] buf = new byte[65536];
+                    int r;
+                    while ((r = in.read(buf)) > 0) zip.write(buf, 0, r);
+                }
+                zip.closeEntry();
+                n++;
+            }
+        }
+        return n;
+    }
+
+    // --- save backup / restore -----------------------------------------------
+
+    /** Launches the SAF create-document picker for the backup zip. */
+    private void launchSaveBackupPicker() {
+        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(android.content.Intent.EXTRA_TITLE, "chronoduo-saves-"
+                + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date())
+                + ".zip");
+        try {
+            startActivityForResult(intent, REQUEST_SAVE_BACKUP);
+        } catch (android.content.ActivityNotFoundException e) {
+            Log.w(TAG, "no document picker available", e);
+            updateSaveBackupStatus(false, "no file picker available on this device", true);
+        }
+    }
+
+    /** Launches the SAF document picker for a backup zip to restore. Mirrors {@link #launchSavePicker()}. */
+    private void launchSaveRestorePicker() {
+        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(android.content.Intent.EXTRA_MIME_TYPES,
+                new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream"});
+        try {
+            startActivityForResult(intent, REQUEST_SAVE_RESTORE);
+        } catch (android.content.ActivityNotFoundException e) {
+            Log.w(TAG, "no document picker available", e);
+            updateSaveBackupStatus(false, "no file picker available on this device", true);
+        }
+    }
+
+    /** Zips the current saves into the picked {@code uri} off the main thread and reports the result. */
+    private void backupSavesToUri(android.net.Uri uri) {
+        updateSaveBackupStatus(true, null, false);
+        new Thread(() -> {
+            try {
+                if (listSaveFiles().isEmpty()) {
+                    // The picker already created the (empty) document; don't leave it behind.
+                    try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), uri); }
+                    catch (Exception ignored) { }
+                    updateSaveBackupStatus(false, "no saves to back up yet", true);
+                    return;
+                }
+                int n;
+                try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    if (out == null) {
+                        updateSaveBackupStatus(false, "could not open the selected file", true);
+                        return;
+                    }
+                    n = zipSaves(out);
+                }
+                updateSaveBackupStatus(false, "Backed up " + n + " files", false);
+            } catch (Throwable t) {
+                Log.e(TAG, "save backup failed", t);
+                updateSaveBackupStatus(false, t.getMessage() != null ? t.getMessage() : t.toString(), true);
+            }
+        }, "SaveBackup").start();
+    }
+
+    /**
+     * Reads the picked backup zip off the main thread, keeping only entries
+     * that are plain save file names (no path separators or "..", {@link
+     * #isSaveFile}), then asks for confirmation on the main thread.
+     */
+    private void restoreSavesFromUri(android.net.Uri uri) {
+        updateSaveBackupStatus(true, null, false);
+        new Thread(() -> {
+            java.util.Map<String, byte[]> entries = new java.util.LinkedHashMap<>();
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) {
+                    updateSaveBackupStatus(false, "could not open the selected file", true);
+                    return;
+                }
+                try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(in)) {
+                    java.util.zip.ZipEntry e;
+                    while ((e = zip.getNextEntry()) != null) {
+                        String name = e.getName();
+                        if (e.isDirectory() || name.contains("/") || name.contains("\\")
+                                || name.contains("..") || !isSaveFile(name)) continue;
+                        entries.put(name, com.kalenjohnson.chronoduo.saveimport.SaveImporter.readAll(zip));
+                    }
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "save restore (read) failed", t);
+                updateSaveBackupStatus(false, "not a valid backup zip", true);
+                return;
+            }
+            if (entries.isEmpty()) {
+                updateSaveBackupStatus(false, "no save files found in this zip", true);
+                return;
+            }
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                updateSaveBackupStatus(false, null, false);
+                new android.app.AlertDialog.Builder(this)
+                        .setMessage("Replace your current saves with the " + entries.size() + " files in this backup?")
+                        .setPositiveButton("Replace", (d, w) -> runSaveRestore(entries))
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            });
+        }, "SaveRestoreRead").start();
+    }
+
+    /**
+     * Writes a safety copy of the current saves to {@code pre-restore-backup.zip}, then
+     * the backup's files over them (atomically, nothing is deleted), then
+     * force-restarts the app. The engine keeps common.bin/meta.bin/UserDefault
+     * state in memory and may flush it later, which would clobber the restored
+     * files, so the process is killed rather than resumed.
+     */
+    private void runSaveRestore(java.util.Map<String, byte[]> entries) {
+        updateSaveBackupStatus(true, null, false);
+        new Thread(() -> {
+            try {
+                File dir = getExternalFilesDir(null);
+                if (!listSaveFiles().isEmpty()) {
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(new File(dir, "pre-restore-backup.zip"))) {
+                        zipSaves(out);
+                    }
+                }
+                for (java.util.Map.Entry<String, byte[]> e : entries.entrySet()) {
+                    com.kalenjohnson.chronoduo.saveimport.SaveImporter.writeAtomic(dir, e.getKey(), e.getValue());
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "save restore failed", t);
+                updateSaveBackupStatus(false, t.getMessage() != null ? t.getMessage() : t.toString(), true);
+                return;
+            }
+            android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+            main.post(() -> android.widget.Toast.makeText(this,
+                    "Restored " + entries.size() + " files -- restarting", android.widget.Toast.LENGTH_LONG).show());
+            main.postDelayed(() -> {
+                android.content.Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+                if (launch != null) {
+                    launch.addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
+                            | android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launch);
+                }
+                android.os.Process.killProcess(android.os.Process.myPid());
+                System.exit(0);
+            }, 800);
+        }, "SaveRestore").start();
+    }
+
+    /** Posts backup/restore progress/result to the settings Saves page and as a toast. Safe from any thread. Mirrors {@link #updateSaveImportStatus}. */
+    private void updateSaveBackupStatus(boolean busy, String message, boolean error) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            PartyPanelView panel = secondScreen != null ? secondScreen.getPanel() : null;
+            if (panel != null) panel.setSaveBackupStatus(busy, message, error);
+            if (!busy && message != null) {
+                android.widget.Toast.makeText(this, (error ? "Save backup failed: " : "") + message,
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     /** One-time move of the game's save files from the old internal writable dir
      *  to the external files dir. Existing files in the destination are never
      *  overwritten. */
@@ -2138,9 +2346,7 @@ public class AppActivity extends Cocos2dxActivity {
         for (File f : files) {
             if (!f.isFile()) continue;
             String n = f.getName();
-            boolean isSave = n.startsWith("Chrono_sp_") || n.equals("meta.bin")
-                    || n.equals("common.bin") || n.equals("UserDefault.xml");
-            if (!isSave) continue;
+            if (!isSaveFile(n)) continue;
             File dst = new File(to, n);
             if (dst.exists()) continue;
             if (f.renameTo(dst)) { moved++; continue; }

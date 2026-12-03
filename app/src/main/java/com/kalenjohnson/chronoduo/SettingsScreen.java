@@ -96,11 +96,12 @@ final class SettingsScreen {
     // settingsPage is the 0-based page in view, kept across open/close so
     // reopening lands where the user left off. The prev/next hit boxes are
     // set only while drawSettingsScreen draws the corresponding arrow.
-    private static final String[] SETTINGS_PAGES = {"Imports", "Graphics", "Maps", "Speed", "Mods"};
+    private static final String[] SETTINGS_PAGES = {"Imports", "Graphics", "Maps", "Speed", "Saves", "Mods"};
     // Mods is always the last page -- derived so nothing else needs updating
     // if another page is ever inserted before it.
     private static final int MODS_PAGE = SETTINGS_PAGES.length - 1;
-    private static final int SPEED_PAGE = MODS_PAGE - 1;
+    private static final int SAVES_PAGE = MODS_PAGE - 1;
+    private static final int SPEED_PAGE = 3;
     private int settingsPage;
     // Left tab rail hit boxes, one per SETTINGS_PAGES entry -- replaces the
     // old prev/next arrow buttons; tapping a tab jumps settingsPage directly
@@ -158,6 +159,23 @@ final class SettingsScreen {
     private String saveImportMessage;
     private boolean saveImportError;
     private final RectF saveImportButtonHitBox = new RectF();
+
+    // Save backup/restore status, pushed from AppActivity via
+    // setSaveBackupStatus -- same busy/message/error shape as the save-import
+    // fields above (message is the success line or the failure text).
+    private boolean backingUp;
+    private String backupMessage;
+    private boolean backupError;
+    private final RectF backupButtonHitBox = new RectF();
+    private final RectF restoreButtonHitBox = new RectF();
+
+    /** Pushes save backup/restore progress/result to the Saves page; main thread. Mirrors {@link #setSaveImportStatus}. */
+    void setSaveBackupStatus(boolean busy, String message, boolean error) {
+        this.backingUp = busy;
+        this.backupMessage = message;
+        this.backupError = error;
+        invalidate();
+    }
 
     /**
      * Pushes SNES-save-import progress/result to the settings screen; called
@@ -857,6 +875,16 @@ final class SettingsScreen {
                 if (settingsHost != null) settingsHost.requestSaveImport();
                 return true;
             }
+            if (!backingUp && !backupButtonHitBox.isEmpty()
+                    && backupButtonHitBox.contains(event.getX(), event.getY())) {
+                if (settingsHost != null) settingsHost.requestSaveBackup();
+                return true;
+            }
+            if (!backingUp && !restoreButtonHitBox.isEmpty()
+                    && restoreButtonHitBox.contains(event.getX(), event.getY())) {
+                if (settingsHost != null) settingsHost.requestSaveRestore();
+                return true;
+            }
             if (!modsImporting && !modImportButtonHitBox.isEmpty()
                     && modImportButtonHitBox.contains(event.getX(), event.getY())) {
                 if (settingsHost != null) settingsHost.requestModImport();
@@ -1220,6 +1248,15 @@ final class SettingsScreen {
         return "not imported";
     }
 
+    /** Status text for the "Backup: ..." row -- see {@link #setSaveBackupStatus}. */
+    private String saveBackupStatusText() {
+        if (backingUp) return "working...";
+        if (backupMessage != null) {
+            return (backupError ? "error: " : "") + backupMessage;
+        }
+        return "no backup made";
+    }
+
     /** Counts {@code *.png} files directly under {@code <filesDir>/orig_art} for the settings screen's "Original art" status row -- see {@link #drawSettingsScreen}. Mirrors {@link #countDsMaps}; this is the same directory {@link org.cocos2dx.cpp.AppActivity}'s OrigArtRebuilder and MapchipRebuilder write into and scanOrigArtReplacements() scans, so the count covers character sheets and field chip sheets together. */
     private int countOrigArtSheets() {
         File dir = new File(getContext().getFilesDir(), "orig_art");
@@ -1268,6 +1305,8 @@ final class SettingsScreen {
 
         importButtonHitBox.setEmpty();
         saveImportButtonHitBox.setEmpty();
+        backupButtonHitBox.setEmpty();
+        restoreButtonHitBox.setEmpty();
         pixelGraphicsHitBox.setEmpty();
         trueWidescreenHitBox.setEmpty();
         fogToggleHitBox.setEmpty();
@@ -1390,10 +1429,11 @@ final class SettingsScreen {
         y += h * 0.032f;
         String subtitle;
         switch (page) {
-            case 0: subtitle = "Chrono Trigger DS room maps and SNES/DS save import."; break;
+            case 0: subtitle = "Chrono Trigger DS room maps."; break;
             case 1: subtitle = "Pixel-perfect rendering and original sprite/chip art."; break;
             case 2: subtitle = "Dungeon fog of war and overworld map rendering."; break;
             case 3: subtitle = "Speed up the whole game, held or toggled."; break;
+            case 4: subtitle = "Import a save, or copy your saves outside the app."; break;
             default: subtitle = "Top mod wins a conflict. Use ▲▼ to reorder."; break;
         }
         setText(h * 0.022f, inkDim, false, Paint.Align.LEFT, false);
@@ -1419,22 +1459,6 @@ final class SettingsScreen {
                 settingsFocusRects.add(btnA);
                 settingsFocusActivate.add(() -> {
                     if (!importBusyA && settingsHost != null) settingsHost.requestRomImport();
-                });
-                settingsFocusStepLeft.add(null);
-                settingsFocusStepRight.add(null);
-                y = btnA.bottom + h * 0.06f;
-
-                y = drawSettingsHeading(c, "SNES/DS/Steam save:", left, y, h);
-                y = drawSettingsBody(c, saveImportStatusText(), left, y, textW, h, INK);
-                y = drawSettingsBody(c, "Copies a save from a SNES (.srm), DS (.sav/.dst/"
-                        + ".duc/.dsv) or Steam/PC (save_NN.bin) file into one of this game's save slots.",
-                        left, y, textW, h, inkDim);
-                btnB = new RectF(left, y + h * 0.01f, left + btnW, y + h * 0.01f + btnH);
-                labelB = "Import save...";
-                final boolean saveBusyB = savingImport;
-                settingsFocusRects.add(btnB);
-                settingsFocusActivate.add(() -> {
-                    if (!saveBusyB && settingsHost != null) settingsHost.requestSaveImport();
                 });
                 settingsFocusStepLeft.add(null);
                 settingsFocusStepRight.add(null);
@@ -1531,6 +1555,48 @@ final class SettingsScreen {
                         + (GameSpeed.getMode(getContext()) == GameSpeed.Mode.HOLD ? "Hold" : "Toggle");
                 settingsFocusRects.add(btnB);
                 settingsFocusActivate.add(() -> GameSpeed.cycleMode(getContext()));
+                settingsFocusStepLeft.add(null);
+                settingsFocusStepRight.add(null);
+                break;
+            }
+            case 4: { // Saves (SAVES_PAGE)
+                y = drawSettingsHeading(c, "SNES/DS/Steam save:", left, y, h);
+                y = drawSettingsBody(c, saveImportStatusText(), left, y, textW, h, INK);
+                y = drawSettingsBody(c, "Copies a save from a SNES (.srm), DS (.sav/.dst/"
+                        + ".duc/.dsv) or Steam/PC (save_NN.bin) file into one of this game's save slots.",
+                        left, y, textW, h, inkDim);
+                btnA = new RectF(left, y + h * 0.01f, left + btnW, y + h * 0.01f + btnH);
+                labelA = "Import save...";
+                final boolean saveBusyA = savingImport;
+                settingsFocusRects.add(btnA);
+                settingsFocusActivate.add(() -> {
+                    if (!saveBusyA && settingsHost != null) settingsHost.requestSaveImport();
+                });
+                settingsFocusStepLeft.add(null);
+                settingsFocusStepRight.add(null);
+                y = btnA.bottom + h * 0.06f;
+
+                y = drawSettingsHeading(c, "Backup:", left, y, h);
+                y = drawSettingsBody(c, saveBackupStatusText(), left, y, textW, h, INK);
+                y = drawSettingsBody(c, "Copies all saves to a .zip you choose, or restores them "
+                        + "from one (the game restarts).", left, y, textW, h, inkDim);
+                btnB = new RectF(left, y + h * 0.01f, left + btnW, y + h * 0.01f + btnH);
+                labelB = "Back up saves...";
+                final boolean backupBusyB = backingUp;
+                settingsFocusRects.add(btnB);
+                settingsFocusActivate.add(() -> {
+                    if (!backupBusyB && settingsHost != null) settingsHost.requestSaveBackup();
+                });
+                settingsFocusStepLeft.add(null);
+                settingsFocusStepRight.add(null);
+                y = btnB.bottom + h * 0.03f;
+
+                btnC = new RectF(left, y + h * 0.01f, left + btnW, y + h * 0.01f + btnH);
+                labelC = "Restore backup...";
+                settingsFocusRects.add(btnC);
+                settingsFocusActivate.add(() -> {
+                    if (!backupBusyB && settingsHost != null) settingsHost.requestSaveRestore();
+                });
                 settingsFocusStepLeft.add(null);
                 settingsFocusStepRight.add(null);
                 break;
@@ -2158,7 +2224,6 @@ final class SettingsScreen {
 
         if (page == 0) {
             drawSettingsButton(c, btnA, labelA, winTex, importing, importButtonHitBox);
-            drawSettingsButton(c, btnB, labelB, winTex, savingImport, saveImportButtonHitBox);
         } else if (page == 1) {
             drawSettingsButton(c, btnA, labelA, winTex, false, pixelGraphicsHitBox);
             drawSettingsButton(c, btnB, labelB, winTex, origArtBuilding, origArtButtonHitBox);
@@ -2181,6 +2246,10 @@ final class SettingsScreen {
         } else if (page == SPEED_PAGE) {
             drawSettingsButton(c, btnA, labelA, winTex, false, ffSpeedHitBox);
             drawSettingsButton(c, btnB, labelB, winTex, false, ffModeHitBox);
+        } else if (page == SAVES_PAGE) {
+            drawSettingsButton(c, btnA, labelA, winTex, savingImport, saveImportButtonHitBox);
+            drawSettingsButton(c, btnB, labelB, winTex, backingUp, backupButtonHitBox);
+            drawSettingsButton(c, btnC, labelC, winTex, backingUp, restoreButtonHitBox);
         } else if (page == MODS_PAGE) { // Mods
             // Per-row Get/On/Off/picker buttons are drawn earlier, inside the
             // row list's own clip/scroll pass above (see the Mods case in
