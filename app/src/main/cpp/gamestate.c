@@ -1686,18 +1686,26 @@ static int  designzoom_screen_px(void *node, float *px, float *py);
 // designzoom_set_mode, which re-calls p_designzoom_real directly (never via
 // the slot) with a different size.
 static void hooked_setDesignResolutionSize(void *thiz, float w, float h, int policy) {
-    if (!g_designzoom_base_captured) {
-        g_designzoom_thiz = thiz;
-        g_designzoom_base_w = w;
-        g_designzoom_base_h = h;
-        g_designzoom_base_policy = policy;
-        g_designzoom_base_captured = 1;
-        g_designzoom_mode = 0;
-        LOGI("design-zoom: captured base size %.1fx%.1f policy=%d thiz=%p (boot canvas: stock; "
+    // Every call that arrives through the slot is the game's own (ours go
+    // straight to p_designzoom_real), so the LAST one is the stock canvas.
+    // On 16:9 there is exactly one (568x320); on wider screens AppDelegate
+    // calls again with the widened canvas (e.g. 755.8x340 on 20:9), and
+    // re-applying the first call's size as "stock" pillarboxed the game and
+    // left its layout globals pointing at the wider canvas.
+    if (!g_designzoom_base_captured || w != g_designzoom_base_w || h != g_designzoom_base_h
+            || policy != g_designzoom_base_policy) {
+        LOGI("design-zoom: %s base size %.1fx%.1f policy=%d thiz=%p (stock canvas; "
              "world zoom %.4f, field zoom %.4f)",
+             g_designzoom_base_captured ? "updated" : "captured",
              (double) w, (double) h, policy, thiz, (double) g_dz_zoom_world,
              (double) g_dz_zoom_field);
     }
+    g_designzoom_thiz = thiz;
+    g_designzoom_base_w = w;
+    g_designzoom_base_h = h;
+    g_designzoom_base_policy = policy;
+    g_designzoom_base_captured = 1;
+    g_designzoom_mode = 0;
     if (p_designzoom_real) p_designzoom_real(thiz, w, h, policy);
 }
 
@@ -3700,7 +3708,19 @@ static const char *dz_mode_name(int m) {
 
 static float dz_mode_zoom(int m) {
     if (m == DZ_WORLD) return g_dz_zoom_world;
-    if (m == DZ_FIELD) return g_dz_zoom_field;
+    if (m == DZ_FIELD) {
+        // The field zoom exists to show the full 224-row SNES frame, which
+        // is a 373.33 pt tall canvas (320 * 7/6). Screens wider than 16:9
+        // start from a taller stock canvas (340 pt on 20:9), so the same
+        // 7/6 would overshoot the frame: cap at the height that reaches it.
+        float z = g_dz_zoom_field;
+        if (g_designzoom_base_captured && g_designzoom_base_h > 0.0f) {
+            float full = (320.0f * 7.0f / 6.0f) / g_designzoom_base_h;
+            if (full < 1.0f) full = 1.0f;
+            if (z > full) z = full;
+        }
+        return z;
+    }
     return 1.0f;
 }
 
